@@ -1,0 +1,35 @@
+[package]
+name = "gmail_facturas"
+version = "0.1.0"
+edition = "2024"
+
+
+[[bin]]
+name = "descargador"
+path = "src/main.rs"
+
+[[bin]]
+name = "reprocesador"
+path = "src/reprocesador.rs"
+
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+quick-xml = "0.38"
+zip = "2"
+rust_xlsxwriter = "0.79"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dotenv = "0.15"
+open = "5"
+urlencoding = "2"
+regex = "1"
+yup-oauth2 = "11"
+hyper = "1"
+hyper-util = "0.1"
+roxmltree = "0.19"
+csv = "1.3"

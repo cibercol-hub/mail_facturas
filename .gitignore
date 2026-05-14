@@ -1,0 +1,8 @@
+# Excluir todos los archivos .zip
+*.zip
+
+# Excluir carpetas target (común en proyectos Java/Maven)
+target/
+
+# Opcional: excluir target en subdirectorios
+**/target/
