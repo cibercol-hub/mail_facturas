@@ -6,3 +6,5 @@ target/
 
 # Opcional: excluir target en subdirectorios
 **/target/
+clientsecret.json
+token.json
