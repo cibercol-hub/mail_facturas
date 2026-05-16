@@ -1,194 +1,431 @@
-use std::fs::File;
-use std::io::Read;
+mod oauth;
+mod google_sheets_config;
+mod reporte_models;
+mod reporte_helpers;
+mod reporte_zip;
+mod reporte_excel;
+mod reporte_html;
+mod reporte_sheets;
+
+use std::collections::HashMap;
+use std::env;
 use std::path::Path;
-use zip::ZipArchive;
-use roxmltree::Document;
-use csv::Writer;
-use serde::Serialize;
+use chrono::Local;
+use dotenv::dotenv;
+use rust_xlsxwriter::Workbook;
+use crate::reporte_models::{FacturaRow, NotaCreditoRow, DetalleRow, ResumenCompradorCuatrimestre, ResumenNotaCreditoCuatrimestre};
+use crate::reporte_helpers::obtener_cuatrimestre;
+use crate::reporte_zip::procesar_zip;
+use crate::reporte_excel::{
+    escribir_hoja_compradores,
+    escribir_hoja_documentos,
+    escribir_hoja_resumen_compradores,
+    escribir_hoja_resumen_notas_comprador,
+};
+use crate::reporte_html::generar_html;
+use crate::google_sheets_config::load_config;
+use crate::reporte_sheets::{
+    get_token_info, resolve_spreadsheet_ids, upload_consolidado_google_sheets, upload_to_google_sheets,
+};
 
-#[derive(Serialize)]
-struct FacturaRow {
-    serial: u32,
-    archivo: String,
-    numero: String,
-    fecha: String,
-    proveedor: String,
-    total: String,
-}
-
-#[derive(Serialize)]
-struct DetalleRow {
-    serial_factura: u32,
-    numero_factura: String,
-    codigo_producto: String,
-    descripcion: String,
-    valor_producto: String,
-    cantidad: String,
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    procesar_facturas()?;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenv().ok();
+    procesar_facturas().await?;
     Ok(())
 }
 
-fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
-    let mut wtr = Writer::from_path("reporte_facturas.csv")?;
-    let mut wtr_detalle = Writer::from_path("reporte_detalle_facturas.csv")?;
+async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new("./");
     let mut serial: u32 = 1;
+    let mut procesados = 0;
+    let mut errores = 0;
+    let mut fecha_maxima = String::new();
 
-    println!("Procesando archivos ZIP existentes...\n");
+    let mut resumen_compradores: HashMap<(String, String, String, String), (u32, f64, f64, f64, f64)> = HashMap::new();
+    let mut resumen_notas_comprador: HashMap<(String, String, String, String), (u32, f64, f64, f64, f64, Vec<String>)> = HashMap::new();
+
+    let mut facturas_list: Vec<FacturaRow> = Vec::new();
+    let mut notas_list: Vec<NotaCreditoRow> = Vec::new();
+    let mut detalles_list: Vec<DetalleRow> = Vec::new();
+
+    println!("╔════════════════════════════════════════════════════════════════════════════════╗");
+    println!("║                         PROCESADOR DE FACTURAS DIAN                            ║");
+    println!("╚════════════════════════════════════════════════════════════════════════════════╝");
+    println!("\n📁 Buscando archivos ZIP en: {}\n", std::env::current_dir()?.display());
 
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
-        let file_name = entry.file_name().into_string().unwrap();
-
-        if file_name.ends_with(".zip") {
+        let file_name = entry.file_name().into_string().unwrap_or_default();
+        if file_name.to_lowercase().ends_with(".zip") {
             match procesar_zip(&entry.path(), &file_name, serial) {
-                Ok((datos, detalles)) => {
-                    wtr.serialize(&datos)?;
-                    
-                    let total_detalle: f64 = detalles.iter()
-                        .map(|d| d.valor_producto.parse::<f64>().unwrap_or(0.0))
-                        .sum();
-                    
-                    let total_factura = datos.total.parse::<f64>().unwrap_or(0.0);
-                    let coincide = (total_detalle - total_factura).abs() < 0.01;
-                    let estado = if coincide { "✅" } else { "⚠️" };
-                    
-                    for detalle in &detalles {
-                        wtr_detalle.serialize(detalle)?;
+                Ok((factura, detalles)) => {
+                    if factura.fecha != "N/A" && factura.fecha > fecha_maxima {
+                        fecha_maxima = factura.fecha.clone();
                     }
-                    
-                    println!("{} [{}] Factura: {} | Fecha: {} | Total: ${} | Items: {}", 
-                        estado,
-                        serial,
-                        datos.numero,
-                        datos.fecha,
-                        datos.total,
-                        detalles.len()
+
+                    let es_nota = factura.tipo_documento == "Nota Crédito";
+                    if es_nota {
+                        let factura_original = detalles.first().map(|d| d.factura_original.clone()).unwrap_or_default();
+                        let nota = NotaCreditoRow {
+                            serial: factura.serial,
+                            nombre_zip: factura.nombre_zip.clone(),
+                            archivo_xml: factura.archivo_xml.clone(),
+                            tipo_documento: factura.tipo_documento.clone(),
+                            numero: factura.numero.clone(),
+                            fecha: factura.fecha.clone(),
+                            vendedor_nombre: factura.vendedor_nombre.clone(),
+                            vendedor_nit: factura.vendedor_nit.clone(),
+                            vendedor_direccion: factura.vendedor_direccion.clone(),
+                            vendedor_telefono: factura.vendedor_telefono.clone(),
+                            vendedor_email: factura.vendedor_email.clone(),
+                            comprador_nit: factura.comprador_nit.clone(),
+                            subtotal: factura.subtotal.clone(),
+                            iva_porcentaje: factura.iva_porcentaje.clone(),
+                            iva_valor: factura.iva_valor.clone(),
+                            total: factura.total.clone(),
+                            cufe_cude: factura.cufe_cude.clone(),
+                            estado: factura.estado.clone(),
+                            procesado: factura.procesado.clone(),
+                            factura_original,
+                        };
+                        notas_list.push(nota);
+                    } else {
+                        facturas_list.push(factura.clone());
+                    }
+
+                    for d in &detalles {
+                        detalles_list.push(d.clone());
+                    }
+
+                    if factura.tipo_documento != "Archivo vacío" && factura.total != "0.00" {
+                        if let Some((ano, cuatrimestre, periodo)) = obtener_cuatrimestre(&factura.fecha) {
+                            let total_num = factura.total.parse::<f64>().unwrap_or(0.0);
+                            let subtotal_num = factura.subtotal.parse::<f64>().unwrap_or(0.0);
+                            let iva_num = factura.iva_valor.parse::<f64>().unwrap_or(0.0);
+                            let (iva_19, iva_5) = if factura.iva_porcentaje == "19%" {
+                                (iva_num, 0.0)
+                            } else if factura.iva_porcentaje == "5%" {
+                                (0.0, iva_num)
+                            } else {
+                                (0.0, 0.0)
+                            };
+
+                            let key_comp = (
+                                factura.comprador_nit.clone(),
+                                ano.to_string(),
+                                cuatrimestre.clone(),
+                                periodo.clone(),
+                            );
+                            if es_nota {
+                                let entry = resumen_notas_comprador
+                                    .entry(key_comp)
+                                    .or_insert((0, 0.0, 0.0, 0.0, 0.0, Vec::new()));
+                                entry.0 += 1;
+                                entry.1 += subtotal_num;
+                                entry.2 += iva_19;
+                                entry.3 += iva_5;
+                                entry.4 += total_num;
+                                if let Some(det) = detalles.first() {
+                                    if !det.factura_original.is_empty() {
+                                        entry.5.push(det.factura_original.clone());
+                                    }
+                                }
+                            } else {
+                                let entry = resumen_compradores.entry(key_comp).or_insert((0, 0.0, 0.0, 0.0, 0.0));
+                                entry.0 += 1;
+                                entry.1 += subtotal_num;
+                                entry.2 += iva_19;
+                                entry.3 += iva_5;
+                                entry.4 += total_num;
+                            }
+                        }
+                    }
+
+                    println!("✅ [{}] {}", serial, file_name);
+                    println!("   📄 {}: {} | Fecha: {}", factura.tipo_documento, factura.numero, factura.fecha);
+                    println!("   🏢 Vendedor: {} (NIT: {})", factura.vendedor_nombre, factura.vendedor_nit);
+                    println!("   🏪 Comprador NIT: {}", factura.comprador_nit);
+                    println!("   💰 Subtotal: ${:.2} | IVA {}: ${:.2} | Total: ${:.2}\n",
+                        factura.subtotal.parse::<f64>().unwrap_or(0.0),
+                        factura.iva_porcentaje,
+                        factura.iva_valor.parse::<f64>().unwrap_or(0.0),
+                        factura.total.parse::<f64>().unwrap_or(0.0)
                     );
-                    
+                    procesados += 1;
                     serial += 1;
                 }
-                Err(e) => println!("❌ {} - Error: {}", file_name, e),
+                Err(e) => {
+                    println!("❌ {} - Error: {}", file_name, e);
+                    errores += 1;
+                }
             }
         }
     }
 
-    wtr.flush()?;
-    wtr_detalle.flush()?;
-    println!("\n✨ Reportes guardados:");
-    println!("  - reporte_facturas.csv");
-    println!("  - reporte_detalle_facturas.csv");
-    Ok(())
-}
+    let mut resumen_compradores_vec = Vec::new();
+    for ((comprador_nit, ano, cuatrimestre, periodo), (total_facturas, total_subtotal, total_iva_19, total_iva_5, total_general)) in resumen_compradores {
+        let total_iva_general = total_iva_19 + total_iva_5;
+        resumen_compradores_vec.push(ResumenCompradorCuatrimestre {
+            comprador_nit,
+            ano,
+            cuatrimestre,
+            periodo,
+            total_facturas,
+            total_subtotal: format!("{:.2}", total_subtotal),
+            total_iva_19: format!("{:.2}", total_iva_19),
+            total_iva_5: format!("{:.2}", total_iva_5),
+            total_iva_general: format!("{:.2}", total_iva_general),
+            total_general: format!("{:.2}", total_general),
+        });
+    }
+    resumen_compradores_vec.sort_by(|a, b| {
+        a.comprador_nit
+            .cmp(&b.comprador_nit)
+            .then(a.ano.cmp(&b.ano))
+            .then(a.cuatrimestre.cmp(&b.cuatrimestre))
+    });
 
-fn procesar_zip(path: &std::path::PathBuf, file_name: &str, serial: u32) -> Result<(FacturaRow, Vec<DetalleRow>), Box<dyn std::error::Error>> {
-    let file = File::open(path)?;
-    let mut archive = ZipArchive::new(file)?;
-    
-    let mut xml_content = String::new();
+    let mut resumen_notas_vec = Vec::new();
+    for ((comprador_nit, ano, cuatrimestre, periodo), (total_notas, total_subtotal, total_iva_19, total_iva_5, total_general, facturas_orig)) in resumen_notas_comprador {
+        let total_iva_general = total_iva_19 + total_iva_5;
+        let facturas_unicas: Vec<String> = facturas_orig.into_iter().collect::<std::collections::HashSet<_>>().into_iter().collect();
+        let facturas_str = facturas_unicas.join(", ");
+        resumen_notas_vec.push(ResumenNotaCreditoCuatrimestre {
+            comprador_nit,
+            ano,
+            cuatrimestre,
+            periodo,
+            total_notas,
+            total_subtotal: format!("{:.2}", total_subtotal),
+            total_iva_19: format!("{:.2}", total_iva_19),
+            total_iva_5: format!("{:.2}", total_iva_5),
+            total_iva_general: format!("{:.2}", total_iva_general),
+            total_general: format!("{:.2}", total_general),
+            facturas_asociadas: if facturas_str.is_empty() { "No especificadas".to_string() } else { facturas_str },
+        });
+    }
+    resumen_notas_vec.sort_by(|a, b| {
+        a.comprador_nit
+            .cmp(&b.comprador_nit)
+            .then(a.ano.cmp(&b.ano))
+            .then(a.cuatrimestre.cmp(&b.cuatrimestre))
+    });
 
-    for i in 0..archive.len() {
-        let mut file_in_zip = archive.by_index(i)?;
-        if file_in_zip.name().ends_with(".xml") {
-            file_in_zip.read_to_string(&mut xml_content)?;
-            break;
+    let mut workbook = Workbook::new();
+    escribir_hoja_resumen_compradores(&mut workbook, &resumen_compradores_vec)?;
+    escribir_hoja_resumen_notas_comprador(&mut workbook, &resumen_notas_vec)?;
+
+    if !facturas_list.is_empty() {
+        let headers = vec![
+            "Serial", "ZIP", "XML", "Tipo", "Número", "Fecha",
+            "Vendedor", "NIT Vendedor", "Dirección", "Teléfono", "Email",
+            "NIT Comprador", "Subtotal", "IVA %", "IVA $", "Total", "CUFE/CUDE", "Estado", "Procesado"
+        ];
+        let mut rows = Vec::new();
+        for f in &facturas_list {
+            rows.push(vec![
+                f.serial.to_string(), f.nombre_zip.clone(), f.archivo_xml.clone(), f.tipo_documento.clone(),
+                f.numero.clone(), f.fecha.clone(), f.vendedor_nombre.clone(), f.vendedor_nit.clone(),
+                f.vendedor_direccion.clone(), f.vendedor_telefono.clone(), f.vendedor_email.clone(),
+                f.comprador_nit.clone(), f.subtotal.clone(), f.iva_porcentaje.clone(), f.iva_valor.clone(),
+                f.total.clone(), f.cufe_cude.clone(), f.estado.clone(), f.procesado.clone()
+            ]);
         }
+        escribir_hoja_documentos(&mut workbook, "Facturas", headers, rows)?;
     }
 
-    let doc = Document::parse(&xml_content)?;
+    if !notas_list.is_empty() {
+        let headers = vec![
+            "Serial", "ZIP", "XML", "Tipo", "Número", "Fecha",
+            "Vendedor", "NIT Vendedor", "Dirección", "Teléfono", "Email",
+            "NIT Comprador", "Subtotal", "IVA %", "IVA $", "Total", "CUFE/CUDE", "Estado", "Procesado", "Factura Original"
+        ];
+        let mut rows = Vec::new();
+        for n in &notas_list {
+            rows.push(vec![
+                n.serial.to_string(), n.nombre_zip.clone(), n.archivo_xml.clone(), n.tipo_documento.clone(),
+                n.numero.clone(), n.fecha.clone(), n.vendedor_nombre.clone(), n.vendedor_nit.clone(),
+                n.vendedor_direccion.clone(), n.vendedor_telefono.clone(), n.vendedor_email.clone(),
+                n.comprador_nit.clone(), n.subtotal.clone(), n.iva_porcentaje.clone(), n.iva_valor.clone(),
+                n.total.clone(), n.cufe_cude.clone(), n.estado.clone(), n.procesado.clone(),
+                n.factura_original.clone()
+            ]);
+        }
+        escribir_hoja_documentos(&mut workbook, "NotasCredito", headers, rows)?;
+    }
 
-    // Buscar el Invoice embebido en CDATA
-    let invoice_xml = doc.descendants()
-        .find(|n| n.has_tag_name("Description"))
-        .and_then(|n| n.text())
-        .unwrap_or("");
+    if !facturas_list.is_empty() || !notas_list.is_empty() {
+        escribir_hoja_compradores(&mut workbook, &facturas_list, &notas_list)?;
+    }
 
-    // Si no encontramos Invoice en CDATA, usar el documento completo
-    let doc_invoice = if invoice_xml.contains("<Invoice") {
-        Document::parse(invoice_xml)?
+    if !detalles_list.is_empty() {
+        let headers = vec![
+            "Serial Factura", "ZIP", "Nº Documento", "NIT Comprador", "NIT Vendedor", "Tipo Documento",
+            "Línea", "Código Producto", "Descripción", "Cantidad",
+            "Valor Unitario", "Valor Total", "IVA %", "IVA $", "Factura Original (solo NC)", "Nota Crédito N°"
+        ];
+        let mut rows = Vec::new();
+        for d in &detalles_list {
+            rows.push(vec![
+                d.serial_factura.to_string(), d.nombre_zip.clone(), d.numero_factura.clone(),
+                d.comprador_nit.clone(), d.vendedor_nit.clone(), d.tipo_documento.clone(),
+                d.linea.clone(), d.codigo_producto.clone(), d.descripcion.clone(), d.cantidad.clone(),
+                d.valor_unitario.clone(), d.valor_total.clone(), d.iva_porcentaje.clone(), d.iva_valor.clone(),
+                d.factura_original.clone(), d.nota_credito_numero.clone()
+            ]);
+        }
+        escribir_hoja_documentos(&mut workbook, "Detalle", headers, rows)?;
+    }
+
+    let reporte_fecha = if fecha_maxima.is_empty() {
+        Local::now().format("%Y%m%d").to_string()
     } else {
-        doc.clone()
+        fecha_maxima.replace("-", "")
     };
+    let archivo_excel = format!("reporte_facturas_{}.xlsx", reporte_fecha);
+    workbook.save(&archivo_excel)?;
 
-    // Extraer número de factura
-    let numero = doc_invoice.descendants()
-        .find(|n| n.has_tag_name("ID"))
-        .and_then(|n| n.text())
-        .unwrap_or("N/A")
-        .to_string();
+    let html_file = generar_html(
+        &facturas_list,
+        &notas_list,
+        &detalles_list,
+        &resumen_compradores_vec,
+        &resumen_notas_vec,
+        &reporte_fecha,
+    )?;
 
-    // Extraer fecha
-    let fecha = doc_invoice.descendants()
-        .find(|n| n.has_tag_name("IssueDate"))
-        .and_then(|n| n.text())
-        .unwrap_or("N/A")
-        .to_string();
+    let skip_sheets = env::var("GOOGLE_SHEETS_SKIP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
 
-    // Extraer proveedor
-    let proveedor = doc_invoice.descendants()
-        .find(|n| n.has_tag_name("RegistrationName"))
-        .and_then(|n| n.text())
-        .unwrap_or("N/A")
-        .to_string();
+    if skip_sheets {
+        println!("⏭️ GOOGLE_SHEETS_SKIP activo; no se suben datos a Google Sheets.");
+    } else {
+        println!("🔗 Autenticando con Google Sheets...");
+        let token =
+            oauth::authenticate_scopes(&["https://www.googleapis.com/auth/spreadsheets"]).await?;
+        match get_token_info(&token).await {
+            Ok(info) => {
+                if let Some(email) = info["email"].as_str() {
+                    println!("🔑 Cuenta autenticada: {}", email);
+                } else if let Some(sub) = info["sub"].as_str() {
+                    println!("🔑 Token válido para usuario sub: {}", sub);
+                } else {
+                    println!("🔑 Token válido. Scopes: {}", info["scope"].as_str().unwrap_or("n/a"));
+                }
+            }
+            Err(e) => println!("⚠️ No se pudo obtener info del token: {}", e),
+        }
 
-    // Extraer total (PayableAmount)
-    let total = doc_invoice.descendants()
-        .find(|n| n.has_tag_name("PayableAmount"))
-        .and_then(|n| n.text())
-        .unwrap_or("0.00")
-        .to_string();
+        let mut sheets_config = load_config();
+        let env_reporte = env::var("GOOGLE_SHEET_ID").ok();
+        let env_consolidado = env::var("GOOGLE_SHEET_CONSOLIDADO_ID").ok();
 
-    let factura = FacturaRow {
-        serial,
-        archivo: file_name.to_string(),
-        numero: numero.clone(),
-        fecha,
-        proveedor,
-        total,
-    };
+        match resolve_spreadsheet_ids(
+            &token,
+            &reporte_fecha,
+            env_reporte,
+            env_consolidado,
+            &mut sheets_config,
+        )
+        .await
+        {
+            Ok((Some(spreadsheet_id), Some(consolidado_id))) => {
+                println!("🔗 Subiendo reporte completo a Google Sheets {}...", spreadsheet_id);
+                match upload_to_google_sheets(
+                    &token,
+                    &spreadsheet_id,
+                    &facturas_list,
+                    &notas_list,
+                    &detalles_list,
+                    &resumen_compradores_vec,
+                    &resumen_notas_vec,
+                    &reporte_fecha,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        println!(
+                            "✅ Reporte completo: {}",
+                            google_sheets_config::spreadsheet_url(&spreadsheet_id)
+                        );
+                    }
+                    Err(e) => println!("⚠️ Error cargando reporte a Google Sheets: {}", e),
+                }
 
-    // Extraer detalles de líneas de factura
-    let mut detalles = Vec::new();
-    
-    for node in doc_invoice.descendants() {
-        if node.has_tag_name("InvoiceLine") {
-            let codigo = node.descendants()
-                .find(|n| n.has_tag_name("ID"))
-                .and_then(|n| n.text())
-                .unwrap_or("N/A")
-                .to_string();
-
-            let descripcion = node.descendants()
-                .find(|n| n.has_tag_name("Description"))
-                .and_then(|n| n.text())
-                .unwrap_or("N/A")
-                .to_string();
-
-            let valor = node.descendants()
-                .find(|n| n.has_tag_name("LineExtensionAmount"))
-                .and_then(|n| n.text())
-                .unwrap_or("0.00")
-                .to_string();
-
-            let cantidad = node.descendants()
-                .find(|n| n.has_tag_name("InvoicedQuantity"))
-                .and_then(|n| n.text())
-                .unwrap_or("1")
-                .to_string();
-
-            detalles.push(DetalleRow {
-                serial_factura: serial,
-                numero_factura: numero.clone(),
-                codigo_producto: codigo,
-                descripcion,
-                valor_producto: valor,
-                cantidad,
-            });
+                println!(
+                    "🔗 Subiendo hoja consolidada a Google Sheets {}...",
+                    consolidado_id
+                );
+                match upload_consolidado_google_sheets(
+                    &token,
+                    &consolidado_id,
+                    &facturas_list,
+                    &notas_list,
+                    &detalles_list,
+                    &reporte_fecha,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        println!(
+                            "✅ Consolidado: {}",
+                            google_sheets_config::spreadsheet_url(&consolidado_id)
+                        );
+                    }
+                    Err(e) => println!("⚠️ Error cargando hoja consolidada: {}", e),
+                }
+            }
+            Ok(_) => println!("⚠️ No se obtuvieron IDs de Google Sheets."),
+            Err(e) => println!("⚠️ Error preparando Google Sheets: {}", e),
         }
     }
 
-    Ok((factura, detalles))
+    println!("╔════════════════════════════════════════════════════════════════════════════════╗");
+    println!("║                             RESUMEN DE PROCESO                                 ║");
+    println!("╚════════════════════════════════════════════════════════════════════════════════╝");
+    println!("✅ Archivos procesados: {}", procesados);
+    println!("❌ Errores: {}", errores);
+    println!("📊 Archivo Excel generado: {}", archivo_excel);
+    println!("🌐 Archivo HTML interactivo generado: {}", html_file);
+    println!("   - Jerarquía: Comprador → Vendedor → Documento → Detalle de líneas.");
+    println!("   - Los ítems devueltos (notas crédito y líneas de factura anuladas) aparecen tachados.");
+
+    if !resumen_compradores_vec.is_empty() {
+        println!("\n╔════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║                    RESUMEN DE FACTURAS POR COMPRADOR Y CUATRIMESTRE            ║");
+        println!("╚════════════════════════════════════════════════════════════════════════════════╝");
+        let mut current = String::new();
+        for row in &resumen_compradores_vec {
+            if current != row.comprador_nit {
+                if !current.is_empty() { println!(); }
+                println!("🏪 Comprador NIT: {}", row.comprador_nit);
+                current = row.comprador_nit.clone();
+            }
+            println!("   📅 {} - {}: {} facturas | Total: ${} (Subtotal: ${} | IVA 19%: ${} | IVA 5%: ${} | Total IVA: ${})", 
+                row.ano, row.periodo, row.total_facturas, row.total_general, 
+                row.total_subtotal, row.total_iva_19, row.total_iva_5, row.total_iva_general);
+        }
+    }
+
+    if !resumen_notas_vec.is_empty() {
+        println!("\n╔════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║                RESUMEN DE NOTAS CRÉDITO POR COMPRADOR Y CUATRIMESTRE           ║");
+        println!("╚════════════════════════════════════════════════════════════════════════════════╝");
+        let mut current = String::new();
+        for row in &resumen_notas_vec {
+            if current != row.comprador_nit {
+                if !current.is_empty() { println!(); }
+                println!("🏪 Comprador NIT: {}", row.comprador_nit);
+                current = row.comprador_nit.clone();
+            }
+            println!("   📅 {} - {}: {} notas crédito | Total: ${} (Subtotal: ${} | IVA 19%: ${} | IVA 5%: ${} | Total IVA: ${}) | Facturas anuladas: {}", 
+                row.ano, row.periodo, row.total_notas, row.total_general, 
+                row.total_subtotal, row.total_iva_19, row.total_iva_5, row.total_iva_general, row.facturas_asociadas);
+        }
+    }
+
+    println!("\n✨ Proceso completado exitosamente!");
+    Ok(())
 }

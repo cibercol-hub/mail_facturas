@@ -8,3 +8,4 @@ target/
 **/target/
 clientsecret.json
 token.json
+google_sheets.json

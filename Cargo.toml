@@ -1,7 +1,7 @@
 [package]
 name = "gmail_facturas"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 
 [[bin]]
@@ -26,7 +26,7 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dotenv = "0.15"
 open = "5"
-urlencoding = "2"
+urlencoding = "2.1"
 regex = "1"
 yup-oauth2 = "11"
 hyper = "1"
