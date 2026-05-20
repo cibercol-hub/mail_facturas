@@ -5,6 +5,7 @@ pub struct FacturaRow {
     pub serial: u32,
     pub nombre_zip: String,
     pub archivo_xml: String,
+    pub archivo_pdf: String,
     pub tipo_documento: String,
     pub numero: String,
     pub fecha: String,
@@ -28,6 +29,7 @@ pub struct NotaCreditoRow {
     pub serial: u32,
     pub nombre_zip: String,
     pub archivo_xml: String,
+    pub archivo_pdf: String,
     pub tipo_documento: String,
     pub numero: String,
     pub fecha: String,
@@ -51,6 +53,7 @@ pub struct NotaCreditoRow {
 pub struct DetalleRow {
     pub serial_factura: u32,
     pub nombre_zip: String,
+    pub archivo_pdf: String,
     pub numero_factura: String,
     pub comprador_nit: String,
     pub vendedor_nit: String,

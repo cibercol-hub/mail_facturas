@@ -25,7 +25,7 @@ use crate::reporte_excel::{
 use crate::reporte_html::generar_html;
 use crate::google_sheets_config::load_config;
 use crate::reporte_sheets::{
-    get_token_info, resolve_spreadsheet_ids, upload_consolidado_google_sheets, upload_to_google_sheets,
+    get_token_info, resolve_spreadsheet_ids, upload_consolidado_google_sheets,
 };
 
 #[tokio::main]
@@ -37,6 +37,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new("./");
+
+    // Asegurar que exista la carpeta para PDFs
+    if !Path::new("./facturas_pdf").exists() {
+        std::fs::create_dir("./facturas_pdf").unwrap_or_default();
+    }
     let mut serial: u32 = 1;
     let mut procesados = 0;
     let mut errores = 0;
@@ -52,16 +57,78 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
     println!("╔════════════════════════════════════════════════════════════════════════════════╗");
     println!("║                         PROCESADOR DE FACTURAS DIAN                            ║");
     println!("╚════════════════════════════════════════════════════════════════════════════════╝");
-    println!("\n📁 Buscando archivos ZIP en: {}\n", std::env::current_dir()?.display());
+    println!("\n📁 Buscando archivos ZIP en: ./ y recursivamente en ./facturas_zip/\n");
 
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let file_name = entry.file_name().into_string().unwrap_or_default();
-        if file_name.to_lowercase().ends_with(".zip") {
-            match procesar_zip(&entry.path(), &file_name, serial) {
-                Ok((factura, detalles)) => {
+    let mut zip_paths = Vec::new();
+
+    // Buscar en ./ (solo archivos directos)
+    if let Ok(entries) = std::fs::read_dir("./") {
+        for entry in entries.flatten() {
+            if let Ok(file_type) = entry.file_type() {
+                if file_type.is_file() {
+                    let file_name = entry.file_name().into_string().unwrap_or_default();
+                    if file_name.to_lowercase().ends_with(".zip") {
+                        zip_paths.push((entry.path(), file_name));
+                    }
+                }
+            }
+        }
+    }
+
+    // Buscar recursivamente en ./facturas_zip/
+    if Path::new("./facturas_zip").exists() {
+        for entry in walkdir::WalkDir::new("./facturas_zip").into_iter().filter_map(|e| e.ok()) {
+            if entry.path().is_file() {
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                if file_name.to_lowercase().ends_with(".zip") {
+                    zip_paths.push((entry.path().to_path_buf(), file_name));
+                }
+            }
+        }
+    }
+
+    let mut procesados_docs: std::collections::HashMap<(String, String), (usize, bool)> = std::collections::HashMap::new();
+
+    for (path, file_name) in zip_paths {
+        match procesar_zip(&path, &file_name, serial) {
+            Ok((factura, detalles)) => {
+                    if let Some((ano, cuatrimestre, _)) = obtener_cuatrimestre(&factura.fecha) {
+                        use chrono::Datelike;
+                        let now = chrono::Local::now();
+                        let current_year = now.year() as i32;
+                        let current_month = now.month();
+                        let current_c = match current_month { 1..=4 => 1, 5..=8 => 2, _ => 3 };
+                        let current_abs = current_year * 3 + current_c - 1;
+                        let inv_c = cuatrimestre.replace("Cuatrimestre ", "").parse::<i32>().unwrap_or(0);
+                        let inv_abs = ano * 3 + inv_c - 1;
+                        
+                        if current_abs - inv_abs > 1 || inv_abs > current_abs {
+                            continue;
+                        }
+                    } else if factura.fecha != "N/A" {
+                        continue;
+                    }
+
                     if factura.fecha != "N/A" && factura.fecha > fecha_maxima {
                         fecha_maxima = factura.fecha.clone();
+                    }
+
+                    if factura.numero != "N/A" {
+                        let doc_key = (factura.vendedor_nit.clone(), factura.numero.clone());
+                        if let Some(&(idx, is_nota)) = procesados_docs.get(&doc_key) {
+                            if is_nota {
+                                notas_list[idx].nombre_zip.push_str(&format!(", {}", factura.nombre_zip));
+                            } else {
+                                facturas_list[idx].nombre_zip.push_str(&format!(", {}", factura.nombre_zip));
+                            }
+                            
+                            for d in &mut detalles_list {
+                                if d.vendedor_nit == factura.vendedor_nit && d.numero_factura == factura.numero {
+                                    d.nombre_zip.push_str(&format!(", {}", factura.nombre_zip));
+                                }
+                            }
+                            continue;
+                        }
                     }
 
                     let es_nota = factura.tipo_documento == "Nota Crédito";
@@ -71,6 +138,7 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
                             serial: factura.serial,
                             nombre_zip: factura.nombre_zip.clone(),
                             archivo_xml: factura.archivo_xml.clone(),
+                            archivo_pdf: factura.archivo_pdf.clone(),
                             tipo_documento: factura.tipo_documento.clone(),
                             numero: factura.numero.clone(),
                             fecha: factura.fecha.clone(),
@@ -89,9 +157,17 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
                             procesado: factura.procesado.clone(),
                             factura_original,
                         };
+                        let idx = notas_list.len();
                         notas_list.push(nota);
+                        if factura.numero != "N/A" {
+                            procesados_docs.insert((factura.vendedor_nit.clone(), factura.numero.clone()), (idx, true));
+                        }
                     } else {
+                        let idx = facturas_list.len();
                         facturas_list.push(factura.clone());
+                        if factura.numero != "N/A" {
+                            procesados_docs.insert((factura.vendedor_nit.clone(), factura.numero.clone()), (idx, false));
+                        }
                     }
 
                     for d in &detalles {
@@ -161,7 +237,6 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-    }
 
     let mut resumen_compradores_vec = Vec::new();
     for ((comprador_nit, ano, cuatrimestre, periodo), (total_facturas, total_subtotal, total_iva_19, total_iva_5, total_general)) in resumen_compradores {
@@ -319,40 +394,17 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut sheets_config = load_config();
-        let env_reporte = env::var("GOOGLE_SHEET_ID").ok();
         let env_consolidado = env::var("GOOGLE_SHEET_CONSOLIDADO_ID").ok();
 
         match resolve_spreadsheet_ids(
             &token,
             &reporte_fecha,
-            env_reporte,
             env_consolidado,
             &mut sheets_config,
         )
         .await
         {
-            Ok((Some(spreadsheet_id), Some(consolidado_id))) => {
-                println!("🔗 Subiendo reporte completo a Google Sheets {}...", spreadsheet_id);
-                match upload_to_google_sheets(
-                    &token,
-                    &spreadsheet_id,
-                    &facturas_list,
-                    &notas_list,
-                    &detalles_list,
-                    &resumen_compradores_vec,
-                    &resumen_notas_vec,
-                    &reporte_fecha,
-                )
-                .await
-                {
-                    Ok(_) => {
-                        println!(
-                            "✅ Reporte completo: {}",
-                            google_sheets_config::spreadsheet_url(&spreadsheet_id)
-                        );
-                    }
-                    Err(e) => println!("⚠️ Error cargando reporte a Google Sheets: {}", e),
-                }
+            Ok(Some(consolidado_id)) => {
 
                 println!(
                     "🔗 Subiendo hoja consolidada a Google Sheets {}...",
@@ -364,6 +416,8 @@ async fn procesar_facturas() -> Result<(), Box<dyn std::error::Error>> {
                     &facturas_list,
                     &notas_list,
                     &detalles_list,
+                    &resumen_compradores_vec,
+                    &resumen_notas_vec,
                     &reporte_fecha,
                 )
                 .await

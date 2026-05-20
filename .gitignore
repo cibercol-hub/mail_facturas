@@ -3,9 +3,16 @@
 
 # Excluir carpetas target (común en proyectos Java/Maven)
 target/
+facturas_zip/
+facturas_pdf/
 
 # Opcional: excluir target en subdirectorios
 **/target/
 clientsecret.json
 token.json
 google_sheets.json
+.env
+anteriores/
+scratch*
+*.html
+*.xlsx

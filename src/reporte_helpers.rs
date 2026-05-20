@@ -1,4 +1,4 @@
-use chrono::{Local, NaiveDate, Datelike};
+use chrono::{NaiveDate, Datelike};
 use roxmltree::{Document, Node};
 
 pub fn obtener_cuatrimestre(fecha_str: &str) -> Option<(i32, String, String)> {
@@ -169,4 +169,28 @@ pub fn formatear_numero(valor: &str) -> String {
         return format!("{:.2}", num);
     }
     valor.to_string()
+}
+
+pub fn formatear_miles(num: f64) -> String {
+    let s = format!("{:.0}", num.round());
+    let mut result = String::new();
+    let mut count = 0;
+    
+    let chars: Vec<char> = s.chars().collect();
+    let is_negative = !chars.is_empty() && chars[0] == '-';
+    let start_idx = if is_negative { 1 } else { 0 };
+
+    for i in (start_idx..chars.len()).rev() {
+        if count > 0 && count % 3 == 0 {
+            result.push(',');
+        }
+        result.push(chars[i]);
+        count += 1;
+    }
+    
+    if is_negative {
+        result.push('-');
+    }
+    
+    result.chars().rev().collect()
 }

@@ -6,7 +6,6 @@ pub const CONFIG_FILENAME: &str = "google_sheets.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GoogleSheetsConfig {
-    pub spreadsheet_id: Option<String>,
     pub consolidado_spreadsheet_id: Option<String>,
 }
 

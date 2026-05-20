@@ -13,6 +13,7 @@ pub fn procesar_zip(path: &std::path::PathBuf, zip_name: &str, serial: u32) -> R
     
     let mut xml_content = String::new();
     let mut xml_filename = String::new();
+    let mut pdf_filename = String::new();
 
     for i in 0..archive.len() {
         let mut file_in_zip = archive.by_index(i)?;
@@ -20,7 +21,13 @@ pub fn procesar_zip(path: &std::path::PathBuf, zip_name: &str, serial: u32) -> R
         if name.to_lowercase().ends_with(".xml") {
             xml_filename = name;
             file_in_zip.read_to_string(&mut xml_content)?;
-            break;
+        } else if name.to_lowercase().ends_with(".pdf") {
+            // Usa el nombre del zip base para evitar colisiones
+            pdf_filename = format!("{}.pdf", zip_name.replace(".zip", "").replace(".ZIP", ""));
+            let dest_path = format!("./facturas_pdf/{}", pdf_filename);
+            if let Ok(mut outfile) = std::fs::File::create(&dest_path) {
+                let _ = std::io::copy(&mut file_in_zip, &mut outfile);
+            }
         }
     }
 
@@ -33,6 +40,7 @@ pub fn procesar_zip(path: &std::path::PathBuf, zip_name: &str, serial: u32) -> R
             serial,
             nombre_zip: zip_name.to_string(),
             archivo_xml: xml_filename,
+            archivo_pdf: pdf_filename,
             tipo_documento: "Archivo vacío".to_string(),
             numero: "N/A".to_string(),
             fecha: "N/A".to_string(),
@@ -226,6 +234,7 @@ pub fn procesar_zip(path: &std::path::PathBuf, zip_name: &str, serial: u32) -> R
             detalles.push(DetalleRow {
                 serial_factura: serial,
                 nombre_zip: zip_name.to_string(),
+                archivo_pdf: pdf_filename.clone(),
                 numero_factura: numero.clone(),
                 comprador_nit: comprador_nit.clone(),
                 vendedor_nit: vendedor_nit.clone(),
@@ -257,6 +266,7 @@ pub fn procesar_zip(path: &std::path::PathBuf, zip_name: &str, serial: u32) -> R
         serial,
         nombre_zip: zip_name.to_string(),
         archivo_xml: xml_filename,
+        archivo_pdf: pdf_filename,
         tipo_documento: doc_tipo_str,
         numero,
         fecha,

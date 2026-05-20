@@ -175,9 +175,14 @@ pub fn generar_html(
                         dets.iter().any(|d| lineas_anuladas.contains_key(&(factura.numero.clone(), d.linea.clone())))
                     } else { false };
                     let badge = if tiene_anuladas { " <span class='badge-anulado'>⚠️ Con ítems anulados</span>" } else { "" };
+                    let pdf_link = if !factura.archivo_pdf.is_empty() {
+                        format!(" <a href='facturas_pdf/{}' target='_blank'>[Ver PDF]</a>", factura.archivo_pdf)
+                    } else {
+                        String::new()
+                    };
                     html.push_str(&format!(
-                        "<details class='documento'><summary>🧾 Factura {} - Fecha: {} - Total: ${} (Subtotal: ${}, IVA {}: ${}){}</summary>",
-                        factura.numero, factura.fecha, factura.total, factura.subtotal, factura.iva_porcentaje, factura.iva_valor, badge
+                        "<details class='documento'><summary>🧾 Factura {} ({}) [{}] - Total: ${} (Subtotal: ${}, IVA {}: ${}){}{}</summary>",
+                        factura.numero, factura.fecha, factura.nombre_zip, factura.total, factura.subtotal, factura.iva_porcentaje, factura.iva_valor, badge, pdf_link
                     ));
                     if tiene_detalle {
                         html.push_str("<div class='level3'><table><thead><tr><th>Línea</th><th>Código</th><th>Descripción</th><th>Cantidad</th><th>Valor Unitario</th><th>Valor Total</th><th>IVA %</th><th>IVA $</th></tr></thead><tbody>");
@@ -202,9 +207,14 @@ pub fn generar_html(
                     let key_doc = format!("Nota Crédito|{}", nota.numero);
                     let tiene_detalle = detalle_por_doc.contains_key(&key_doc);
                     let factura_original = if nota.factura_original.is_empty() { "No especificada" } else { &nota.factura_original };
+                    let pdf_link = if !nota.archivo_pdf.is_empty() {
+                        format!(" <a href='facturas_pdf/{}' target='_blank'>[Ver PDF]</a>", nota.archivo_pdf)
+                    } else {
+                        String::new()
+                    };
                     html.push_str(&format!(
-                        "<details class='documento'><summary>📝 Nota Crédito {} - Fecha: {} - Total: ${} (Subtotal: ${}, IVA {}: ${}) <span class='factura-original'>🔁 Anula factura: {}</span></summary>",
-                        nota.numero, nota.fecha, nota.total, nota.subtotal, nota.iva_porcentaje, nota.iva_valor, factura_original
+                        "<details class='documento'><summary>📝 Nota Crédito {} ({}) [{}] - Total: ${} (Subtotal: ${}, IVA {}: ${}) <span class='factura-original'>🔁 Anula factura: {}</span>{}</summary>",
+                        nota.numero, nota.fecha, nota.nombre_zip, nota.total, nota.subtotal, nota.iva_porcentaje, nota.iva_valor, factura_original, pdf_link
                     ));
                     if tiene_detalle {
                         html.push_str("<div class='level3'><table class='devuelto-table'><thead><tr><th>Línea</th><th>Código</th><th>Descripción</th><th>Cantidad</th><th>Valor Unitario</th><th>Valor Total</th><th>IVA %</th><th>IVA $</th></tr></thead><tbody>");
